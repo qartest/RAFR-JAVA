@@ -7,9 +7,9 @@ import t.boev.work.config.RaftNetworkConfig;
 @Component
 @RequiredArgsConstructor
 public class ElectionTimerFactory {
-    private final RaftNetworkConfig config;
-
-    public ElectionTimer create(Runnable onTimeout){
-        return new ElectionTimer(onTimeout, config);
-    }
+//    private final RaftNetworkConfig config;
+//
+//    public ElectionTimer create(Runnable onTimeout){
+//        return new ElectionTimer(onTimeout, config);
+//    }
 }
