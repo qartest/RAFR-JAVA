@@ -294,10 +294,10 @@ public class RaftNode {
             lock.writeLock().unlock();
         }
 
-        for (int attempt = 0; attempt < 10; attempt++) {
+        for (int attempt = 0; attempt < 100; attempt++) {
 
             try {
-                Thread.sleep(100);
+                Thread.sleep(10);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return new AddEntryResponse(index, term, false);
