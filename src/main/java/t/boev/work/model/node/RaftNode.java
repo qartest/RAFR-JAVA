@@ -1,21 +1,15 @@
 package t.boev.work.model.node;
 
 import jakarta.annotation.PostConstruct;
-import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.w3c.dom.Node;
-import reactor.core.publisher.Mono;
 import t.boev.work.config.RaftNetworkConfig;
-import t.boev.work.model.dto.AppendEntriesRequest;
-import t.boev.work.model.dto.AppendEntriesResponse;
-import t.boev.work.model.dto.VoteRequest;
-import t.boev.work.model.dto.VoteResponse;
+import t.boev.work.model.dto.*;
 import t.boev.work.service.TimeService;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.net.URI;
+import java.util.*;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 
@@ -24,16 +18,24 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 @Slf4j
 public class RaftNode {
     private long currentTerm = 0;
-    private long commitIndex = 0;
-    private long lastApplied = 0;
+
+    private long commitIndex = 0; // Индекс последней записи, которая считается надежно зафиксированной в Raft
+    private long lastApplied = 0; // Индекс последней примененной записи к нашей State Machine. Нужна для учитывания задержки применения команд.
+
+    private final Map<Integer, Long> nextIndex = new HashMap<>(); // Следующий индекс для отправки
+    private final Map<Integer, Long> matchIndex = new HashMap<>(); // Последний подтвержденный индекс конкретного Follower
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
-    private List<Command> commands = new ArrayList<>();
+    private List<LogEntry> logs = new ArrayList<>();
+    private final Set<Integer> votes = new HashSet<>();
 
     private NodeState state = NodeState.FOLLOWER;
     private Integer votedFor = null;
+    private Integer leaderId;
     private int majority;
     private int nodeId;
+
+   private final Map<Integer, Replication> inFlight = new HashMap<>(); // нужно, чтобы не было нескольких отправок, одному узлу, так как мы обновляем таймер еще до получения всех ответов, то мы можем несколько раз отправить heartbeat не получив ответа, а потом получить несколько ответов.
 
     private final RaftNetworkConfig raftNetworkConfig;
     private final TimeService timeService;
@@ -46,10 +48,15 @@ public class RaftNode {
         nodeId = raftNetworkConfig.getSelf().id();
     }
 
-    public List<Command> getCommands(){
+    private long lastLogIndex() { return logs.size(); }
+    private long termAt(long index) {
+        return index == 0 ? 0 : logs.get(Math.toIntExact(index - 1)).getTerm();
+    }
+
+    public List<LogEntry> getCommands(){
         lock.readLock().lock();
         try{
-            return List.copyOf(commands);
+            return List.copyOf(logs);
         }finally {
             lock.readLock().unlock();
         }
@@ -73,72 +80,151 @@ public class RaftNode {
         }
     }
 
+    private void becomeFollower(long term, Integer knownLeader) {
+        if (term > currentTerm) {
+            currentTerm = term;
+            votedFor = null;
+        }
+        state = NodeState.FOLLOWER;
+        leaderId = knownLeader;
+        votes.clear();
+        nextIndex.clear();
+        matchIndex.clear();
+        inFlight.clear();
+        timeService.stopHeartbeatTimer();
+    }
 
-    public void heartbeat(List<AppendEntriesResponse> appendEntriesResponses, long nowTerm){
-        boolean becameFolder = false;
-        long maxTerm = appendEntriesResponses.stream().mapToLong(AppendEntriesResponse::getTerm).max().orElse(currentTerm);
+    private void becomeLeader() {
+        state = NodeState.LEADER;
+        leaderId = nodeId;
+        nextIndex.clear();
+        matchIndex.clear();
+        inFlight.clear();
+        for (int peerId : raftNetworkConfig.getHosts2().keySet()) {
+            nextIndex.put(peerId, lastLogIndex() + 1);
+            matchIndex.put(peerId, 0L);
+        }
+        timeService.stopElectionTimer();
+        timeService.resetHeartbeatTimer();
+        System.out.printf("[Node %d] BECAME LEADER term=%d%n", nodeId, currentTerm);
+    }
+
+
+    public List<Replication> createRequests() {
         lock.writeLock().lock();
-        try{
-            if (state != NodeState.LEADER || currentTerm != nowTerm){
-                becameFolder = true;
-                log.debug(
-                        "[Node {}] Ignoring stale heartbeat results. State={}, currentTerm={}, heartbeatTerm={}",
-                        nodeId, state, currentTerm, nowTerm
-                );
+        try {
+            if (state != NodeState.LEADER) return List.of();
 
-            }
-            else{
-                if(maxTerm > currentTerm){
-                    log.warn(
-                            "[Node {}] Higher term {} received in heartbeat response (current term {}). Stepping down",
-                            nodeId, maxTerm, currentTerm
-                    );
-                    currentTerm = maxTerm;
-                    votedFor = null;
-                    state = NodeState.FOLLOWER;
-                    becameFolder = true;
+            // Тут обновляем таймер, это быстро...
+            timeService.resetHeartbeatTimer();
 
-                }
-            }
-        }finally {
-            lock.writeLock().unlock();
-        }
+            List<Replication> result = new ArrayList<>();
+            for (var peer : raftNetworkConfig.getHosts2().entrySet()) {
+                int id = peer.getKey();
+                if (inFlight.containsKey(id)) continue; // Вот блокировка, чтобы несколько раз не срать вызовами
 
-        if(becameFolder){
-            timeService.stopHeartbeatTimer();
-            timeService.resetElectionTimer();
-        }
-        lock.readLock().lock();
-        try{
-            if (state == NodeState.LEADER) {
-                timeService.resetHeartbeatTimer();
+                long next = nextIndex.get(id);
+                long prev = next - 1;
+                List<LogEntry> entries = List.copyOf(
+                        logs.subList(Math.toIntExact(next - 1), logs.size()));
+                var request = new AppendEntriesRequest(nodeId, currentTerm,
+                        prev, termAt(prev), entries, commitIndex);
+                var replication = new Replication(id, peer.getValue(), request);
+                inFlight.put(id, replication);
+                result.add(replication);
             }
-        }finally {
-            lock.readLock().unlock();
+            return result;
+        } finally { lock.writeLock().unlock(); }
+    }
+
+    public void onAppendResponse(Replication sent, AppendEntriesResponse response) {
+        lock.writeLock().lock();
+        try {
+            if (response.getNodeId() != sent.peerId()) return;
+            if (response.getCurrentTerm() > currentTerm) {
+                becomeFollower(response.getCurrentTerm(), null);
+                timeService.resetElectionTimer();
+                return;
+            }
+            if (state != NodeState.LEADER || sent.request().getTerm() != currentTerm
+                    || response.getCurrentTerm() != currentTerm
+                    || inFlight.get(sent.peerId()) != sent) return;
+
+            int id = sent.peerId();
+            if (response.isSuccess()) {
+                long confirmed = sent.request().getPrevLogIndex() + sent.request().getLogs().size();
+                matchIndex.put(id, Math.max(matchIndex.get(id), confirmed));
+                nextIndex.put(id, matchIndex.get(id) + 1);
+                advanceCommitIndex();
+            } else {
+                // Уменьшаем на 1 и после уже пробуем еще раз.
+                nextIndex.put(id, Math.max(matchIndex.get(id) + 1, nextIndex.get(id) - 1));
+            }
+        } finally { lock.writeLock().unlock(); }
+    }
+    //производим фиксацию нашей записи.
+    private void advanceCommitIndex() {
+        for (long n = lastLogIndex(); n > commitIndex; n--) {
+            if (termAt(n) != currentTerm) continue;
+            long confirmed = 1; // лидер уже имеет это запись
+            for (long matched : matchIndex.values()) // смотрим кто принял эту запись
+                if (matched >= n) confirmed++;
+            if (confirmed >= majority) {
+                commitIndex = n;
+                return;
+            }
         }
     }
-    public TermResponse startElectionFirstPart(){
-        timeService.stopElectionTimer();
-        log.debug("Начал выбор лидера");
-        System.out.println("НАчал выбор лидера!!!");
+
+    public void finishReplication(Replication sent) {
         lock.writeLock().lock();
-        try{
-            if (state == NodeState.LEADER){
-                log.debug(
-                        "[Node {}] Election callback ignored: already LEADER in term {}",
-                        nodeId, currentTerm
-                );
-                return new TermResponse(true, currentTerm);
-            }
+        try {
+            if (inFlight.get(sent.peerId()) == sent) inFlight.remove(sent.peerId());
+        } finally { lock.writeLock().unlock(); }
+    }
+
+
+
+
+    public Optional<VoteRequest> startElection() {
+        lock.writeLock().lock();
+        try {
+            if (state == NodeState.LEADER) return Optional.empty();
             currentTerm++;
             state = NodeState.CANDIDATE;
+            leaderId = null;
             votedFor = nodeId;
-            return new TermResponse(false, currentTerm);
+            votes.clear();
+            votes.add(nodeId);
 
-        }finally {
-            lock.writeLock().unlock();
-        }
+            timeService.resetElectionTimer();
+            if (votes.size() >= majority) {
+                becomeLeader();
+                return Optional.empty();
+            }
+            return Optional.of(new VoteRequest(currentTerm, nodeId,
+                    lastLogIndex(), termAt(lastLogIndex())));
+        } finally { lock.writeLock().unlock(); }
     }
+
+
+    public void onVoteResponse(int peerId, VoteRequest request, VoteResponse response) {
+        lock.writeLock().lock();
+        try {
+            if (response.getTerm() > currentTerm) {
+                becomeFollower(response.getTerm(), null);
+                timeService.resetElectionTimer();
+                return;
+            }
+            if (state != NodeState.CANDIDATE || currentTerm != request.getTerm()
+                    || response.getTerm() != currentTerm) return;
+            if (response.isVoteGranted() && raftNetworkConfig.getHosts2().containsKey(peerId)) {
+                votes.add(peerId);
+                if (votes.size() >= majority) becomeLeader();
+            }
+        } finally { lock.writeLock().unlock(); }
+    }
+
 
     public void startElectionSecondPart(List<VoteResponse> voteResponses, long nowTerm){
         boolean becameFollower = false;
@@ -208,9 +294,6 @@ public class RaftNode {
             log.info("[Node {}] Resetting election timer after failed election", nodeId);
             timeService.resetElectionTimer();
         }
-
-
-
     }
 
     public VoteResponse vote(VoteRequest request){
@@ -285,7 +368,7 @@ public class RaftNode {
                         "AppendEntries отклонён: устаревший терм. requestTerm={}, currentTerm={}",
                         request.getTerm(), currentTerm
                 );
-                return new AppendEntriesResponse(currentTerm, false);
+                return new AppendEntriesResponse(currentTerm, false, nodeId);
             }
 
             if(request.getTerm() > currentTerm){
@@ -314,13 +397,89 @@ public class RaftNode {
         }finally {
             lock.writeLock().unlock();
         }
-
-
-        return new AppendEntriesResponse(responseTerm, true);
+        return new AppendEntriesResponse(responseTerm, true, nodeId);
     }
 
 
-
-
-
+//    private List<LogEntryResponse> createLogs(Integer nextIndex){
+//        List<LogEntryResponse> answerLogs = new ArrayList<>();
+//
+//        // Размер логов у нас тип всего
+//        for(int i = logs.size(); i > nextIndex; --i){
+//
+//        }
 }
+
+//    public void heartbeat(List<AppendEntriesResponse> appendEntriesResponses, long nowTerm){
+//        boolean becameFolder = false;
+//        long maxTerm = appendEntriesResponses.stream().mapToLong(AppendEntriesResponse::getCurrentTerm).max().orElse(currentTerm);
+//        lock.writeLock().lock();
+//        try{
+//            if (state != NodeState.LEADER || currentTerm != nowTerm){
+//                becameFolder = true;
+//                log.debug(
+//                        "[Node {}] Ignoring stale heartbeat results. State={}, currentTerm={}, heartbeatTerm={}",
+//                        nodeId, state, currentTerm, nowTerm
+//                );
+//
+//            }
+//            else{
+//                if(maxTerm > currentTerm){
+//                    log.warn(
+//                            "[Node {}] Higher term {} received in heartbeat response (current term {}). Stepping down",
+//                            nodeId, maxTerm, currentTerm
+//                    );
+//                    currentTerm = maxTerm;
+//                    votedFor = null;
+//                    state = NodeState.FOLLOWER;
+//                    becameFolder = true;
+//
+//                }
+//            }
+//        }finally {
+//            lock.writeLock().unlock();
+//        }
+//
+//        if(becameFolder){
+//            timeService.stopHeartbeatTimer();
+//            timeService.resetElectionTimer();
+//        }
+//        lock.readLock().lock();
+//        try{
+//            if (state == NodeState.LEADER) {
+//                timeService.resetHeartbeatTimer();
+//            }
+//        }finally {
+//            lock.readLock().unlock();
+//        }
+//    }
+
+
+//    public TermResponse startElectionFirstPart(){
+//        timeService.stopElectionTimer();
+//        log.debug("Начал выбор лидера");
+//        System.out.println("НАчал выбор лидера!!!");
+//        lock.writeLock().lock();
+//        try{
+//            if (state == NodeState.LEADER){
+//                log.debug(
+//                        "[Node {}] Election callback ignored: already LEADER in term {}",
+//                        nodeId, currentTerm
+//                );
+//                return new TermResponse(true, currentTerm);
+//            }
+//            currentTerm++;
+//            state = NodeState.CANDIDATE;
+//            votedFor = nodeId;
+//            return new TermResponse(false, currentTerm);
+//
+//        }finally {
+//            lock.writeLock().unlock();
+//        }
+//    }
+
+
+
+
+
+

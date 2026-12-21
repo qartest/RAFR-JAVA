@@ -23,31 +23,23 @@ public class RaftNodeClient {
     public Mono<VoteResponse> requestVote(
             URI nodeUrl,
             VoteRequest request
-    ){
+    ) {
         return webClient.post()
                 .uri(connectString2URI(requestVotePath, nodeUrl))
                 .bodyValue(request)
                 .retrieve()
-                .bodyToMono(VoteResponse.class)
-                .timeout(Duration.ofMillis(500))
-                .onErrorResume(error -> {
-                    return Mono.empty();
-                });
+                .bodyToMono(VoteResponse.class);
     }
 
     public Mono<AppendEntriesResponse> appendEntries(
             URI nodeUrl,
             AppendEntriesRequest request
-    ){
+    ) {
         return webClient.post()
                 .uri(connectString2URI(appendEntriesPath, nodeUrl))
                 .bodyValue(request)
                 .retrieve()
-                .bodyToMono(AppendEntriesResponse.class)
-                .timeout(Duration.ofMillis(500))
-                .onErrorResume(error -> {
-                    return Mono.empty();
-                });
+                .bodyToMono(AppendEntriesResponse.class);
     }
 
     private URI connectString2URI(String path, URI uri){

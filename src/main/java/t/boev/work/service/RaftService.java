@@ -16,13 +16,13 @@ import t.boev.work.model.node.*;
 import t.boev.work.transport.RaftNodeClient;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class RaftService {
-
 
     private final RaftNetworkConfig raftNetworkConfig;
     private final RaftNodeClient raftNodeClient;
@@ -34,7 +34,7 @@ public class RaftService {
     private Integer votedFor = null;
     private int majority;
 
-    private final Object stateLock = new Object();
+    private static final Duration RPC_TIMEOUT = Duration.ofSeconds(1);
 
     private int nodeId() {
         return raftNetworkConfig.getRaftProperties().nodeId();
@@ -66,44 +66,44 @@ public class RaftService {
     }
 
     public Mono<Void> startElection(){
-        long nowTerm;
-        int candidateId = nodeId();
-        TermResponse response = node.startElectionFirstPart();
-        if(response.isLeader()){
-            return Mono.empty();
-        }
-        nowTerm = response.term();
+        return Mono.defer(() -> {
+            var election = node.startElection();
+            if (election.isEmpty()) return Mono.empty();
+            var request = election.get();
 
-        VoteRequest request = new VoteRequest(nowTerm, raftNetworkConfig.getRaftProperties().nodeId());
+            log.info(
+                    "[Node {}] Requesting votes from {} peers for term {}. Need {} votes including self",
+                    nodeId(), raftNetworkConfig.getHosts().size(),
+                    currentTerm, majority
+            );
 
-        log.info(
-                "[Node {}] Requesting votes from {} peers for term {}. Need {} votes including self",
-                candidateId, raftNetworkConfig.getHosts().size(),
-                currentTerm, majority
-        );
-        return requestVotes(raftNetworkConfig.getHosts(), request).doOnNext(voteResponses -> {
-            node.startElectionSecondPart(voteResponses, nowTerm);
-        }).then();
+            return Flux.fromIterable(raftNetworkConfig.getHosts2().entrySet())
+                    .flatMap(peer -> Mono.defer(() ->
+                                    raftNodeClient.requestVote(peer.getValue(), request))
+                            .timeout(RPC_TIMEOUT)
+                            .doOnNext(response -> node.onVoteResponse(peer.getKey(), request, response))
+                            .onErrorResume(error -> {
+                                log.debug("RequestVote to {} failed: {}", peer.getKey(), error.toString());
+                                return Mono.empty();
+                            }))
+                    .then();
+        });
 
     }
 
     public Mono<Void> heartbeat(){
-        int leaderId = nodeId();
-        TermResponse term = node.getTerm();
+        return Mono.defer(() -> Flux.fromIterable(node.createRequests())
+                .flatMap(sent -> Mono.defer(() ->
+                                raftNodeClient.appendEntries(sent.uri(), sent.request()))
+                        .timeout(RPC_TIMEOUT)
+                        .doOnNext(response -> node.onAppendResponse(sent, response))
+                        .onErrorResume(error -> {
+                            log.debug("AppendEntries to {} failed: {}", sent.peerId(), error.toString());
+                            return Mono.empty();
+                        })
+                        .doFinally(signal -> node.finishReplication(sent)))
+                .then());
 
-        if(!term.isLeader()){
-            return Mono.empty();
-        }
-        long nowTerm = term.term();
-
-        AppendEntriesRequest request = new AppendEntriesRequest(raftNetworkConfig.getRaftProperties().nodeId(), nowTerm);
-        log.debug(
-                "[Node {}] Sending heartbeat to {} peers, term={}",
-                leaderId, raftNetworkConfig.getHosts().size(), nowTerm
-        );
-        return appendEntriesRequest(raftNetworkConfig.getHosts(), request).doOnNext(responses -> {
-            node.heartbeat(responses, nowTerm);
-        }).then();
     }
 
 

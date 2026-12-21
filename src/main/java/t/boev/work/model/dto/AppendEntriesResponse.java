@@ -9,6 +9,7 @@ import lombok.Setter;
 @Setter
 @AllArgsConstructor
 public class AppendEntriesResponse {
-    long term;
-    boolean goodTerm;
+    long currentTerm;
+    boolean success;
+    int nodeId;
 }

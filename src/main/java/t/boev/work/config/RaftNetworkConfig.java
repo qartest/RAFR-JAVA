@@ -8,7 +8,9 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Component
 @RequiredArgsConstructor
@@ -17,6 +19,8 @@ public class RaftNetworkConfig {
     private final RaftProperties raftProperties;
     private NodeAddress self;
     private List<URI> hosts;
+
+    private Map<Integer, URI> hosts2 = new HashMap<>();
 
     @PostConstruct
     public void findSelf(){
@@ -31,7 +35,10 @@ public class RaftNetworkConfig {
     @PostConstruct
     public void hostProcessing(){
         hosts = raftProperties.nodes().stream().filter(node -> node.id() != raftProperties.nodeId())
-                .map(this::buildNodeUri).toList();
+                .map(node -> {
+                    hosts2.put(node.id(), buildNodeUri(node));
+                    return buildNodeUri(node);
+                }).toList();
     }
 
     private URI buildNodeUri(NodeAddress node){

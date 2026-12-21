@@ -10,5 +10,6 @@ import lombok.Setter;
 public class VoteRequest {
     long term;
     int candidateId;
-
+    long lastLogIndex;
+    long lastLogTerm;
 }

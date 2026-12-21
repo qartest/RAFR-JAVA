@@ -7,7 +7,5 @@ import lombok.Setter;
 @Setter
 
 public class CommandResponse {
-    private long index;
-    private long term;
     private String command;
 }

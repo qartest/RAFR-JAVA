@@ -8,4 +8,5 @@ import lombok.Setter;
 @Getter
 public class CommandRequest {
     private String command;
+
 }
