@@ -25,3 +25,14 @@ logging:
     t.boev.work.service.RaftService: DEBUG
     t.boev.work.transport.RaftNodeClient: DEBUG
     t.boev.work.model.node.RaftNode: DEBUG
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
+
+  paths-to-match:
+    - /raft/**

@@ -5,10 +5,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
-import t.boev.work.model.dto.AppendEntriesRequest;
-import t.boev.work.model.dto.AppendEntriesResponse;
-import t.boev.work.model.dto.VoteRequest;
-import t.boev.work.model.dto.VoteResponse;
+import t.boev.work.model.NotLeaderException;
+import t.boev.work.model.dto.*;
 import t.boev.work.model.node.RaftNode;
 import t.boev.work.service.RaftService;
 
@@ -28,14 +26,18 @@ public class RaftController {
         return raftService.onAppendEntries(request);
     }
 
+
+
     @PostMapping("/add-entries")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public Mono<AddEntryResponse> addEntry(@RequestBody AddEntryRequest request) {
-        return raftService.addEntry(request)
-                .onErrorMap(RaftNode.NotLeaderException.class, error ->
-                        new ResponseStatusException(HttpStatus.CONFLICT, error.getMessage()))
-                .onErrorMap(IllegalArgumentException.class, error ->
-                        new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage()));
+    public AddEntryResponse addEntry(@RequestBody AddEntryRequest request) {
+        try{
+            return raftService.addEntry(request.command());
+        } catch (NotLeaderException e){
+            throw new ResponseStatusException(HttpStatus.CONFLICT,  e.getMessage());
+        } catch (IllegalArgumentException e){
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     @GetMapping("/show-log")
