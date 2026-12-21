@@ -290,7 +290,7 @@ public class RaftNode {
                 return new AddEntryResponse(index, term, commitIndex >= index);
             }
 
-        } finally {
+        } finally {//перешел на 3 таску
             lock.writeLock().unlock();
         }
 
