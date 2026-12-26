@@ -12,4 +12,6 @@ public class AppendEntriesResponse {
     long currentTerm;
     boolean success;
     int nodeId;
+
+    private long conflictIndex;
 }

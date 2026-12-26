@@ -9,12 +9,7 @@ raft:
     - id: 3
       host: 127.0.0.1
       port: 8083
-    - id: 4
-      host: 127.0.0.1
-      port: 8084
-    - id: 5
-      host: 127.0.0.1
-      port: 8085
+
   timing:
     heartbeat-interval: 50ms
     election-timeout-min: 1000ms

@@ -173,7 +173,20 @@ public class RaftNode {
             } else {
                 // Сбрасываем matchIndex eуеньшаем на 1 и после уже пробуем еще раз.
                 matchIndex.put(id, 0L);
-                nextIndex.put(id, Math.max(1L, nextIndex.get(id) - 1));
+
+                long conflictIndex = response.getConflictIndex();
+
+                if (conflictIndex > 0) {
+
+                    nextIndex.put(id, Math.max(
+                            1L,
+                            Math.min(conflictIndex, nextIndex.get(id) - 1)
+                    ));
+
+                } else {
+
+                    nextIndex.put(id, Math.max(1L, nextIndex.get(id) - 1));
+                }
             }
         } finally { lock.writeLock().unlock(); }
     }
@@ -322,17 +335,6 @@ public class RaftNode {
         return new AddEntryResponse(index, term, false);
     }
 
-    private void completeCommits(List<PendingCommit> committed) {
-        for (PendingCommit pending : committed) {
-            pending.future().complete(
-                    new AddEntryResponse(
-                            pending.index(),
-                            pending.term(),
-                            true
-                    )
-            );
-        }
-    }
 
 
 
@@ -374,8 +376,8 @@ public class RaftNode {
             lock.writeLock().unlock();
         }
     }
-    private AppendEntriesResponse appendResult(boolean success) {
-        return new AppendEntriesResponse(currentTerm, success, nodeId);
+    private AppendEntriesResponse appendResult(boolean success, long conflictIndex) {
+        return new AppendEntriesResponse(currentTerm, success, nodeId, conflictIndex);
     }
 
     public AppendEntriesResponse append(AppendEntriesRequest request) {
@@ -385,39 +387,52 @@ public class RaftNode {
                     "Получен append: LeaderId={}, requestTerm={}, getPrevLogTerm={}, getPrevLogIndex={} getLeaderCommit={}, LOGSIZE={}",
                     request.getLeaderId(), request.getTerm(), request.getPrevLogTerm(), request.getPrevLogIndex(), request.getLeaderCommit(), request.getLogs().size()
             );
-            if (request.getTerm() < currentTerm) return appendResult(false);
+            if (request.getTerm() < currentTerm) return appendResult(false, -1);
 
             becomeFollower(request.getTerm(), request.getLeaderId());
             timeService.resetElectionTimer();
 
             long prev = request.getPrevLogIndex();
             List<LogEntry> incoming = request.getLogs();
-            log.trace("[Node {}] AppendEntries received: leader={}, term={}, prevLogIndex={}, prevLogTerm={}, leaderCommit={}, entries={}",
-                    nodeId, request.getLeaderId(), request.getTerm(), prev, request.getPrevLogTerm(),
-                    request.getLeaderCommit(), incoming == null ? null : incoming.size());
-            if (prev < 0 || prev > lastLogIndex() || termAt(prev) != request.getPrevLogTerm()
-                    || incoming == null || request.getLeaderCommit() < 0) {
-                log.debug("[Node {}] AppendEntries rejected: leader={}, prevLogIndex={}, localLastIndex={}, reason=invalid previous index",
-                        nodeId, request.getLeaderId(), prev, lastLogIndex());
-                return appendResult(false);
-            }
 
             for (LogEntry entry : incoming) {
                 if (entry == null || entry.getTerm() < 0 || entry.getTerm() > request.getTerm()
-                        || entry.getCommand() == null) return appendResult(false);
+                        || entry.getCommand() == null) return appendResult(false, -1);
             }
 
+            if (prev < 0 || incoming == null || request.getLeaderCommit() < 0 || (prev == 0 && request.getPrevLogTerm() != 0)) {
+                return appendResult(false, -1);
+            }
+
+
+            if (prev > lastLogIndex()) {
+                return appendResult(false, lastLogIndex() + 1);
+            }
+
+            if (termAt(prev) != request.getPrevLogTerm()) {
+
+                long conflictTerm = termAt(prev);
+                long conflictIndex = prev;
+
+                while (conflictIndex > 1
+                        && termAt(conflictIndex - 1) == conflictTerm) {
+
+                    conflictIndex--;
+                }
+
+                return appendResult(false, conflictIndex);
+            }
 
             long index = prev + 1;
             for (LogEntry entry : incoming) {
                 if (index <= lastLogIndex()) { // тут смотрим на индекс и от него пляшем
                     if (termAt(index) != entry.getTerm()) { // ищем конфликтные записи
-                        if (index <= commitIndex) return appendResult(false); // не удаляем подтвержденые записи
+                        if (index <= commitIndex) return appendResultFalse(false); // не удаляем подтвержденые записи
                         logs.subList(Math.toIntExact(index - 1), logs.size()).clear(); // удаляю не нужное
                         logs.add(entry); // добавляю одну запись, и ++ index потом
                     } else if (!logs.get(Math.toIntExact(index - 1)).equals(entry)) {// тут термы совпадают но записи нет
 
-                        return appendResult(false);
+                        return appendResultFalse(false);
                     }
                 } else {
                     logs.add(entry);
@@ -427,8 +442,15 @@ public class RaftNode {
 
             commitIndex = Math.max(commitIndex,
                     Math.min(request.getLeaderCommit(), prev + incoming.size())); // commitIndex никогда не уменшьшается, и берем минимум из подтвежденного.
-            return appendResult(true);
+            return appendResultGood(true);
         } finally { lock.writeLock().unlock(); }
+    }
+
+    private AppendEntriesResponse appendResultGood(boolean success) {
+        return appendResult(success, -2);
+    }
+    private AppendEntriesResponse appendResultFalse(boolean success){
+        return appendResult(success, -1);
     }
 
 
