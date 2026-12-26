@@ -1,5 +1,11 @@
 package t.boev.work.controller;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -24,6 +30,43 @@ import java.util.Map;
 public class ClientController {
     private final ClientService clientService;
 
+    @Operation(
+            summary = "Записать или обновить key-value",
+            description = "Команда PUT добавляется в журнал Raft. Успешный ответ "
+                    + "возвращается после фиксации и применения команды.",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    required = true,
+                    content = @Content(
+                            mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(
+                                    type = "object",
+                                    requiredProperties = {"key", "value"},
+                                    description = "key — строка; value — JSON-значение"
+                            ),
+                            examples = {
+                                    @ExampleObject(name = "1. Добавление",
+                                            value = "{\"key\":\"balance\",\"value\":100}"),
+                                    @ExampleObject(name = "2. Обновление",
+                                            value = "{\"key\":\"balance\",\"value\":200}"),
+                                    @ExampleObject(name = "3. Строка",
+                                            value = "{\"key\":\"name\",\"value\":\"Timofey\"}"),
+                                    @ExampleObject(name = "4. Объект",
+                                            value = "{\"key\":\"profile\",\"value\":{\"name\":\"Timofey\",\"age\":22}}"),
+                                    @ExampleObject(name = "5. Массив",
+                                            value = "{\"key\":\"numbers\",\"value\":[1,2,3]}"),
+                                    @ExampleObject(name = "6. Null",
+                                            value = "{\"key\":\"empty\",\"value\":null}")
+                            }
+                    )
+            )
+    )
+    @ApiResponse(responseCode = "200", description = "Команда зафиксирована и применена",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    examples = @ExampleObject(value = "{\"leader_log_index\":2}")))
+    @ApiResponse(responseCode = "307", description = "Перенаправление на лидера")
+    @ApiResponse(responseCode = "422", description = "Некорректный JSON или отсутствуют обязательные поля")
+    @ApiResponse(responseCode = "503", description = "Лидер неизвестен или истекло ожидание применения")
+    @ApiResponse(responseCode = "409", description = "Запись потеряна при смене лидера")
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<?> put(@RequestBody(required = false) String body) {
         Map<?, ?> input = parse(body);
@@ -32,8 +75,20 @@ public class ClientController {
         return response(clientService.write(ClientCommand.put(key, value)), "/query", null);
     }
 
+    @Operation(summary = "Получить значение по ключу",
+            description = "Чтение значения из примененного состояния key-value на лидере. "
+                    + "Не добавляет запись в журнал.")
+    @ApiResponse(responseCode = "200", description = "Ключ и сохраненное значение",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    examples = @ExampleObject(value = "{\"key\":\"balance\",\"value\":200}")))
+    @ApiResponse(responseCode = "307", description = "Перенаправление на лидера")
+    @ApiResponse(responseCode = "404", description = "Ключ не найден")
+    @ApiResponse(responseCode = "422", description = "Ключ отсутствует или пуст")
+    @ApiResponse(responseCode = "503", description = "Лидер неизвестен")
     @GetMapping("/query")
-    public ResponseEntity<?> get(@RequestParam(name = "key", required = false) String key) {
+    public ResponseEntity<?> get(
+            @Parameter(description = "Ключ в хэш-таблице", example = "balance", required = true)
+            @RequestParam(name = "key", required = false) String key) {
         if (key == null || key.isEmpty()) throw invalid("query", "key", "Key must not be empty");
         return response(clientService.get(key), "/query", key);
     }
@@ -70,6 +125,14 @@ public class ClientController {
     }
 
     // Earlier client_openapi.json also specified this diagnostic endpoint.
+    @Operation(summary = "Просмотреть локальный журнал key-value",
+            description = "Команды PUT из журнала узла в порядке индексов, включая "
+                    + "повторные обновления ключей. Служебные NoOp не отображаются. "
+                    + "Могут присутствовать еще не зафиксированные записи.")
+    @ApiResponse(responseCode = "200", description = "Локальный журнал команд",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                    examples = @ExampleObject(value = "[{\"key\":\"balance\",\"value\":100},"
+                            + "{\"key\":\"balance\",\"value\":200}]")))
     @GetMapping("/log")
     public List<Map<String, Object>> getLog() { return clientService.getLog(); }
 

@@ -38,6 +38,7 @@ public final class ReplicatedMaps {
         String key = command.key();
         switch (command.type()) {
             case NO_OP:
+            case LEGACY:
                 return ClientReply.applied(index);
             case PUT:
                 values.put(key, command.value());

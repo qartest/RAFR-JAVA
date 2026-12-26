@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import t.boev.work.model.client.CommandCodec;
 
 /** Minimal stable storage for currentTerm, votedFor and log; one file per node. */
 final class RaftStore {
@@ -35,7 +36,12 @@ final class RaftStore {
                     throw new IOException("Invalid log entry");
                 byte[] bytes = in.readNBytes(n);
                 if (bytes.length != n) throw new EOFException("Incomplete Raft log");
-                entries.add(new LogEntry(new String(bytes, StandardCharsets.UTF_8), entryTerm));
+                try {
+                    entries.add(new LogEntry(
+                            CommandCodec.decode(new String(bytes, StandardCharsets.UTF_8)), entryTerm));
+                } catch (RuntimeException e) {
+                    throw new IOException("Cannot decode stored Raft command", e);
+                }
             }
             if (in.read() != -1) throw new IOException("Unexpected trailing bytes");
             return new Snapshot(term, votedFor, entries);
@@ -55,8 +61,8 @@ final class RaftStore {
                 if (votedFor != null) out.writeInt(votedFor);
                 out.writeInt(logs.size());
                 for (LogEntry entry : logs) {
-                    byte[] bytes = entry.getCommand().getBytes(StandardCharsets.UTF_8);
-                    out.writeLong(entry.getTerm());
+                    byte[] bytes = CommandCodec.encode(entry.command()).getBytes(StandardCharsets.UTF_8);
+                    out.writeLong(entry.term());
                     out.writeInt(bytes.length);
                     out.write(bytes);
                 }

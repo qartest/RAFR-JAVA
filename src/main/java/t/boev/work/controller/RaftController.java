@@ -1,5 +1,6 @@
 package t.boev.work.controller;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -10,6 +11,7 @@ import t.boev.work.model.dto.*;
 import t.boev.work.model.node.RaftNode;
 import t.boev.work.service.RaftService;
 
+@Hidden
 @RestController
 @RequestMapping("/raft")
 @RequiredArgsConstructor

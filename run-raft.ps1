@@ -31,7 +31,7 @@ if (-not $Jar) {
 Write-Host "JAR: $($Jar.FullName)"
 Write-Host "Config: $ConfigFile"
 
-foreach ($Id in 1..5) {
+foreach ($Id in 1..3) {
     $Title = "Raft node $Id"
 
     $Arguments = @(
